@@ -1,37 +1,57 @@
-import os
-import cv2
-from dotenv import load_dotenv
-from ultralytics import YOLO
+import argparse
 
-# Load environment variables
-load_dotenv()
-MODEL_PATH = os.getenv("MODEL_PATH")
-VIDEO_PATH = os.getenv("VIDEO_PATH")
+from src.cctv_mvp.config import ensure_paths, load_config
+from src.cctv_mvp.pipeline import VideoEventAnalyzer, format_timestamp
 
-if not MODEL_PATH or not VIDEO_PATH:
-    raise ValueError("MODEL_PATH or VIDEO_PATH is missing in .env file")
 
-# load YOLOv8 model
-try:
-    model = YOLO(MODEL_PATH)
-    print(f"Loaded YOLO model from: {MODEL_PATH}")
-except Exception as e:
-    print(f"Failed to load YOLO model: {e}")
-    exit()
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Detect nearby person activity around a target car in CCTV footage.")
+    parser.add_argument("--video", type=str, default=None, help="Path to the local MP4 file.")
+    parser.add_argument("--model", type=str, default=None, help="YOLO model path or model name (e.g. yolov8n.pt).")
+    parser.add_argument("--output-dir", type=str, default=None, help="Directory for extracted event clips.")
+    parser.add_argument("--export-clips", action="store_true", help="Export short clips around each detected event with FFmpeg.")
+    return parser.parse_args()
 
-# Open video file
-cap = cv2.VideoCapture(VIDEO_PATH)
-if not cap.isOpened():
-    print(f"Failed to open video: {VIDEO_PATH}")
-    exit()
 
-frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-fps = cap.get(cv2.CAP_PROP_FPS)
-duration = frame_count / fps
+def main() -> None:
+    args = parse_args()
+    config = load_config()
 
-print(f"Video Loaded: {VIDEO_PATH}")
-print(f"Frame count: {frame_count}")
-print(f"FPS: {fps}")
-print(f"Duration: {duration:.2f} seconds")
+    if args.video:
+        config.video_path = args.video
+    if args.model:
+        config.model_path = args.model
+    if args.output_dir:
+        config.output_dir = args.output_dir
 
-cap.release()
+    ensure_paths(config)
+
+    analyzer = VideoEventAnalyzer(
+        video_path=config.video_path,
+        model_path=config.model_path,
+        confidence=config.confidence,
+        iou=config.iou,
+        vicinity_padding_ratio=config.vicinity_padding_ratio,
+        min_event_seconds=config.min_event_seconds,
+        merge_gap_seconds=config.merge_gap_seconds,
+        sample_rate=config.sample_rate,
+        output_dir=config.output_dir,
+    )
+
+    events = analyzer.analyze()
+
+    if not events:
+        print("No significant events were detected around the target vehicle.")
+        return
+
+    print("Detected vehicle vicinity events:")
+    for index, event in enumerate(events, start=1):
+        print(f"Event {index}: {format_timestamp(event.start)} - {format_timestamp(event.end)}")
+
+    if args.export_clips:
+        clips = analyzer.export_event_clips(events)
+        print(f"\nExported {len(clips)} event clips to: {config.output_dir}")
+
+
+if __name__ == "__main__":
+    main()
